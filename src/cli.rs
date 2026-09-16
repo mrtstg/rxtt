@@ -10,7 +10,7 @@ use crate::time::{TimeRange, time_range};
 use crate::tracker::TrackerConfig;
 
 #[derive(Debug, Parser)]
-#[command(about = "Track active X11 windows as activity intervals")]
+#[command(version, about = "Track active X11 windows as activity intervals")]
 #[command(subcommand_required = true, arg_required_else_help = true)]
 pub struct Cli {
     /// TOML configuration path (defaults to the XDG config directory).

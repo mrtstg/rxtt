@@ -103,6 +103,8 @@ You can change path depending from where `rxtt` is installed.
 
 ### Global flags
 
+Use `rxtt --version` (or `rxtt -V`) to print the package version and exit.
+
 | Flag | Description |
 | --- | --- |
 | `--config PATH` | TOML config path (default: `$XDG_CONFIG_HOME/rxtt/config.toml` or `~/.config/rxtt/config.toml`). Creates a missing file with default rules on first run, without overwriting an existing file |
