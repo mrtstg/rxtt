@@ -158,6 +158,12 @@ Print usage totals grouped by application. Shows title tree (collapsed equivalen
 
 Date range defaults to today. Heading shows `(active usage / elapsed selected range)`. When range includes today, elapsed ends at current time.
 
+A clock jump is a sudden change to the system's actual time, such as a manual clock adjustment or an NTP correction after reconnecting to the internet. Changing only the timezone or entering/leaving daylight-saving time does not change the underlying Unix timestamps and does not trigger clock-jump handling. The selected calendar dates and displayed times still use the local timezone.
+
+The tracker compares system time with a monotonic clock, which measures elapsed time independently of system-time adjustments. It detects any backward movement of system time, or a difference greater than one second between the two clocks' elapsed times. On a clock jump it closes the current interval at the last reliable observation, discards pending title updates, and resumes with the current window and idle state at the corrected time. The uncertain observation gap is omitted and a diagnostic is printed. If a jump is detected during shutdown, the old interval is closed without starting a new one. Clock corrections can leave overlapping calendar times or gaps; previously completed records are not shifted.
+
+Reports and workflows exclude entire intervals with inverted endpoints, metadata outside the interval, or metadata timestamps that decrease in recording order. The same exclusions apply to unlogged coverage. A warning on stderr gives the number of affected intervals intersecting the selected period; workflow JSON on stdout is unchanged. Original records are preserved, including in existing version-1 databases. Exact historical durations cannot be recovered, and older forward clock jumps with otherwise consistent timestamps cannot be identified reliably.
+
 Below the heading, `Unlogged: <duration>` shows elapsed time with no completed active or idle record, including gaps before the first record and after the last. Recorded idle time is logged and does not count toward this total. Use `--verbose` to list each unlogged period with its local start/end times and duration. Future time is excluded; an initialized database with no records makes the entire elapsed selection unlogged. A missing database is an error (exit code 1); reporting does not create it or its parent directories.
 
 ### Arguments

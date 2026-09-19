@@ -1,6 +1,7 @@
 mod cli;
 mod config;
 mod dispatcher;
+mod history;
 mod model;
 mod output;
 mod presentation;

@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::time::Instant;
 
+use crate::time::ClockObservation;
 use chrono::{DateTime, Local};
 
 pub type IntervalId = u64;
@@ -91,14 +92,14 @@ impl OpenInterval {
         }
     }
 
-    pub fn finish_event(self, reason: impl Into<String>) -> ActivityEvent {
+    pub fn finish_event(self, reason: impl Into<String>, at: ClockObservation) -> ActivityEvent {
         ActivityEvent::IntervalFinished {
             interval_id: self.id,
             state: self.state,
             window: self.window,
             started_at: self.started_wall,
-            ended_at: Local::now(),
-            duration: self.started_mono.elapsed(),
+            ended_at: at.wall,
+            duration: at.mono.duration_since(self.started_mono),
             reason: reason.into(),
         }
     }
@@ -157,7 +158,7 @@ mod tests {
             } if event_started_at == started_at && reason == "startup"
         ));
         assert!(matches!(
-            interval.finish_event("shutdown"),
+            interval.finish_event("shutdown", ClockObservation::now()),
             ActivityEvent::IntervalFinished {
                 interval_id: 42,
                 state: ActivityState::Active,

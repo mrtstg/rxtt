@@ -40,7 +40,7 @@ pub(crate) fn load_unlogged(
     }
     let mut statement = connection.prepare(
         "SELECT MAX(started_at, ?1), MIN(ended_at, ?2)
-         FROM activity_interval
+         FROM valid_activity_interval
          WHERE state IN ('active', 'idle') AND ended_at > started_at
            AND ended_at > ?1 AND started_at < ?2
          ORDER BY started_at, ended_at",
@@ -101,7 +101,17 @@ mod tests {
 
     fn database() -> Connection {
         let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE activity_interval (state TEXT, started_at INTEGER, ended_at INTEGER);").unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE activity_interval (
+                     id INTEGER PRIMARY KEY, state TEXT, started_at INTEGER, ended_at INTEGER,
+                     app_id TEXT, initial_title TEXT);
+                 CREATE TABLE window_metadata_change (
+                     id INTEGER PRIMARY KEY, interval_id INTEGER, observed_at INTEGER,
+                     app_id TEXT, title TEXT);",
+            )
+            .unwrap();
+        crate::history::prepare_reader(&connection).unwrap();
         connection
     }
 
@@ -109,7 +119,7 @@ mod tests {
     fn gaps_use_union_of_active_and_idle_coverage() -> Result<()> {
         let connection = database();
         connection.execute_batch(
-            "INSERT INTO activity_interval VALUES
+            "INSERT INTO activity_interval (state, started_at, ended_at) VALUES
             ('active', 20, 30), ('idle', 30, 40), ('active', 35, 50),
             ('idle', 36, 38), ('active', 60, 70), ('active', 75, 75),
             ('idle', 90, 80);",
@@ -140,7 +150,7 @@ mod tests {
     fn coverage_clips_to_selection_and_now() -> Result<()> {
         let connection = database();
         connection.execute_batch(
-            "INSERT INTO activity_interval VALUES ('active', 0, 20), ('idle', 80, 200);",
+            "INSERT INTO activity_interval (state, started_at, ended_at) VALUES ('active', 0, 20), ('idle', 80, 200);",
         )?;
         assert_eq!(
             load_unlogged(&connection, range(), 90)?,

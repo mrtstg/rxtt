@@ -128,6 +128,18 @@ impl Storage {
         ended_at: DateTime<Local>,
         end_reason: String,
     ) -> Result<()> {
+        let mut previous = pending.started_at;
+        if ended_at < previous {
+            return Err("interval ends before it starts".into());
+        }
+        for metadata in &pending.metadata {
+            if metadata.observed_at < previous || metadata.observed_at > ended_at {
+                return Err(
+                    "interval metadata timestamps are unordered or outside its bounds".into(),
+                );
+            }
+            previous = metadata.observed_at;
+        }
         let tracker_interval_id = i64::try_from(tracker_interval_id)
             .map_err(|_| "local interval identifier exceeds SQLite integer range")?;
         let transaction = self.connection.transaction()?;
@@ -211,6 +223,7 @@ pub fn open_database_read_only(path: &Path) -> Result<Connection> {
     if version != 1 {
         return Err(format!("unsupported or uninitialized database schema version {version}; reporting requires version 1").into());
     }
+    crate::history::prepare_reader(&connection)?;
     Ok(connection)
 }
 
@@ -339,6 +352,38 @@ mod tests {
             duration: Duration::from_secs(20),
             reason: "finish".to_owned(),
         }
+    }
+
+    #[test]
+    fn invalid_completed_intervals_are_rejected_without_partial_writes() -> Result<()> {
+        for (end, metadata_times) in [
+            (-1, vec![]),
+            (20, vec![-1]),
+            (20, vec![21]),
+            (20, vec![10, 5]),
+        ] {
+            let mut storage = Storage::open(Path::new(":memory:"))?;
+            storage.record(&start(1, timestamp(0), "first"))?;
+            for at in metadata_times {
+                storage.record(&ActivityEvent::WindowMetadataChanged {
+                    interval_id: 1,
+                    window: window("changed"),
+                    observed_at: timestamp(at),
+                })?;
+            }
+            assert!(
+                storage
+                    .record(&finish(1, timestamp(0), timestamp(end), "first"))
+                    .is_err()
+            );
+            let count: i64 = storage.connection.query_row(
+                "SELECT COUNT(*) FROM activity_interval",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(count, 0);
+        }
+        Ok(())
     }
 
     #[test]

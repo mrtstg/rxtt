@@ -54,7 +54,9 @@ pub fn print_report(
         title_grouping_config,
     )?;
     let gaps = load_unlogged(&transaction, range, now)?;
+    let excluded = crate::history::excluded_count(&transaction, range)?;
     transaction.commit()?;
+    crate::history::warn_excluded(excluded);
     let total_usage = usage.iter().map(|app| app.seconds).sum();
     let selected_elapsed = selected_elapsed_seconds(range, now);
     let styles = TextStyles::new(!no_ansi);
@@ -120,7 +122,7 @@ fn load_usage(
     let mut statement = connection.prepare(
         "SELECT app_id,
                 SUM(MIN(ended_at, ?2) - MAX(started_at, ?1)) AS seconds
-         FROM activity_interval
+         FROM valid_activity_interval
          WHERE state = 'active' AND ended_at > ?1 AND started_at < ?2
          GROUP BY app_id
          ORDER BY seconds DESC, app_id",
@@ -211,7 +213,7 @@ fn load_title_usage(
     let mut statement = connection.prepare(
         "SELECT title,
                 SUM(MIN(segment_end, ?2) - MAX(segment_start, ?1)) AS seconds
-         FROM activity_title_segment
+         FROM valid_activity_title_segment
          WHERE app_id = ?3 AND segment_end > ?1 AND segment_start < ?2
          GROUP BY title
          ORDER BY seconds DESC, title",
@@ -232,33 +234,44 @@ mod tests {
     use chrono::NaiveDate;
 
     #[test]
+    fn clock_corruption_cannot_contribute_negative_or_inflated_usage() -> Result<()> {
+        let connection = crate::history::tests::corrupted_history();
+        let usage = load_usage(
+            &connection,
+            crate::history::tests::selection(61200, 72000),
+            true,
+            false,
+            &TitleGroupingConfig::built_in(),
+        )?;
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0].seconds, 30);
+        assert_eq!(usage[0].titles.iter().map(|t| t.seconds).sum::<i64>(), 30);
+        assert!(usage[0].titles.iter().all(|t| t.seconds >= 0));
+        assert!(
+            !usage[0]
+                .titles
+                .iter()
+                .any(|t| matches!(t.title.as_deref(), Some("./naive" | "nmtui")))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn report_clips_app_and_title_segments_to_the_requested_range() -> Result<()> {
         let connection = Connection::open_in_memory()?;
         connection.execute_batch(
             "CREATE TABLE activity_interval (
                  id INTEGER PRIMARY KEY, state TEXT NOT NULL, app_id TEXT NOT NULL,
-                 started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL
+                 started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, initial_title TEXT
              );
              CREATE TABLE window_metadata_change (
                  id INTEGER PRIMARY KEY, interval_id INTEGER NOT NULL, observed_at INTEGER NOT NULL,
                  title TEXT, app_id TEXT NOT NULL
              );
-             CREATE VIEW activity_title_segment AS
-             WITH points AS (
-                 SELECT id AS interval_id, app_id, 'first' AS title, started_at AS segment_start,
-                        ended_at AS interval_end, 0 AS point_order FROM activity_interval
-                 UNION ALL
-                 SELECT m.interval_id, m.app_id, m.title, m.observed_at, i.ended_at, m.id
-                 FROM window_metadata_change AS m JOIN activity_interval AS i ON i.id = m.interval_id
-             )
-             SELECT interval_id, app_id, title, segment_start,
-                    LEAD(segment_start, 1, interval_end) OVER (
-                        PARTITION BY interval_id ORDER BY segment_start, point_order
-                    ) AS segment_end
-             FROM points;
-             INSERT INTO activity_interval VALUES (1, 'active', 'Example', 0, 20);
+             INSERT INTO activity_interval VALUES (1, 'active', 'Example', 0, 20, 'first');
              INSERT INTO window_metadata_change VALUES (1, 1, 10, 'second', 'Example');",
         )?;
+        crate::history::prepare_reader(&connection)?;
         let range = TimeRange {
             start: 5,
             end: 15,

@@ -41,7 +41,9 @@ pub fn print_workflow(path: &Path, range: TimeRange, options: WorkflowOptions) -
     let transaction = connection.transaction()?;
     let entries = load_workflow(&transaction, range)?;
     let gaps = load_unlogged(&transaction, range, now)?;
+    let excluded = crate::history::excluded_count(&transaction, range)?;
     transaction.commit()?;
+    crate::history::warn_excluded(excluded);
     if json {
         println!(
             "{}",
@@ -135,7 +137,7 @@ fn load_workflow(connection: &Connection, range: TimeRange) -> Result<Vec<Workfl
                 title,
                 MAX(segment_start, ?1) AS started_at,
                 MIN(segment_end, ?2) AS ended_at
-         FROM activity_title_segment
+         FROM valid_activity_title_segment
          WHERE segment_end > ?1
            AND segment_start < ?2
            AND segment_end > segment_start
@@ -235,17 +237,36 @@ mod tests {
     }
 
     #[test]
+    fn clock_corruption_is_excluded_before_building_workflow_segments() -> Result<()> {
+        let connection = crate::history::tests::corrupted_history();
+        let entries = load_workflow(&connection, crate::history::tests::selection(61200, 72000))?;
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries
+                .iter()
+                .map(WorkflowEntry::duration_seconds)
+                .sum::<i64>(),
+            30
+        );
+        let json: serde_json::Value = serde_json::from_str(&render_workflow_json(&entries)?)?;
+        assert_eq!(json[0]["title"], "valid");
+        assert_eq!(json[1]["title"], "valid second");
+        assert_eq!(json[0].as_object().unwrap().len(), 5);
+        Ok(())
+    }
+
+    #[test]
     fn workflow_clips_orders_and_merges_exact_adjacent_segments() -> Result<()> {
         let connection = Connection::open_in_memory()?;
         connection.execute_batch(
-            "CREATE TABLE activity_title_segment (
+            "CREATE TABLE valid_activity_title_segment (
                  interval_id INTEGER NOT NULL,
                  app_id TEXT NOT NULL,
                  title TEXT,
                  segment_start INTEGER NOT NULL,
                  segment_end INTEGER NOT NULL
              );
-             INSERT INTO activity_title_segment VALUES
+             INSERT INTO valid_activity_title_segment VALUES
                  (1, 'Alpha', 'same', 0, 10),
                  (2, 'Alpha', 'same', 10, 15),
                  (3, 'Alpha', 'other', 15, 20),
