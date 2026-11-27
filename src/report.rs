@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use crate::time::{TimeRange, selected_elapsed_seconds};
@@ -46,6 +46,7 @@ pub fn print_report(
     let now = Local::now().timestamp();
     let mut connection = open_database_read_only(path)?;
     let transaction = connection.transaction()?;
+    crate::history::prepare_reader(&transaction, range)?;
     let usage = load_usage(
         &transaction,
         range,
@@ -54,7 +55,7 @@ pub fn print_report(
         title_grouping_config,
     )?;
     let gaps = load_unlogged(&transaction, range, now)?;
-    let excluded = crate::history::excluded_count(&transaction, range)?;
+    let excluded = crate::history::excluded_count(&transaction)?;
     transaction.commit()?;
     crate::history::warn_excluded(excluded);
     let total_usage = usage.iter().map(|app| app.seconds).sum();
@@ -127,7 +128,7 @@ fn load_usage(
          GROUP BY app_id
          ORDER BY seconds DESC, app_id",
     )?;
-    let apps = statement
+    let mut apps = statement
         .query_map(params![range.start, range.end], |row| {
             Ok(AppUsage {
                 app_id: row.get(0)?,
@@ -138,19 +139,21 @@ fn load_usage(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(statement);
 
-    if !tree {
+    if !tree || apps.is_empty() {
         return Ok(apps);
     }
 
-    apps.into_iter()
-        .map(|mut app| {
-            app.titles = load_title_usage(connection, range, &app.app_id)?;
-            if group_titles {
-                app.titles = group_title_usage(&app.app_id, app.titles, title_grouping_config);
-            }
-            Ok(app)
-        })
-        .collect()
+    let mut titles_by_app = load_title_usage(connection, range)?;
+    for app in &mut apps {
+        if let Some(titles) = titles_by_app.remove(&app.app_id) {
+            app.titles = if group_titles {
+                group_title_usage(&app.app_id, titles, title_grouping_config)
+            } else {
+                titles
+            };
+        }
+    }
+    Ok(apps)
 }
 
 fn group_title_usage(
@@ -208,24 +211,24 @@ fn normalized_title_key(
 fn load_title_usage(
     connection: &Connection,
     range: TimeRange,
-    app_id: &str,
-) -> Result<Vec<TitleUsage>> {
+) -> Result<HashMap<String, Vec<TitleUsage>>> {
     let mut statement = connection.prepare(
-        "SELECT title,
+        "SELECT app_id, title,
                 SUM(MIN(segment_end, ?2) - MAX(segment_start, ?1)) AS seconds
          FROM valid_activity_title_segment
-         WHERE app_id = ?3 AND segment_end > ?1 AND segment_start < ?2
-         GROUP BY title
-         ORDER BY seconds DESC, title",
+         WHERE segment_end > ?1 AND segment_start < ?2
+         GROUP BY app_id, title
+         ORDER BY app_id, seconds DESC, title",
     )?;
-    Ok(statement
-        .query_map(params![range.start, range.end, app_id], |row| {
-            Ok(TitleUsage {
-                title: row.get(0)?,
-                seconds: row.get(1)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
+    let mut rows = statement.query(params![range.start, range.end])?;
+    let mut by_app: HashMap<String, Vec<TitleUsage>> = HashMap::new();
+    while let Some(row) = rows.next()? {
+        by_app.entry(row.get(0)?).or_default().push(TitleUsage {
+            title: row.get(1)?,
+            seconds: row.get(2)?,
+        });
+    }
+    Ok(by_app)
 }
 
 #[cfg(test)]
@@ -236,9 +239,11 @@ mod tests {
     #[test]
     fn clock_corruption_cannot_contribute_negative_or_inflated_usage() -> Result<()> {
         let connection = crate::history::tests::corrupted_history();
+        let range = crate::history::tests::selection(61200, 72000);
+        crate::history::prepare_reader(&connection, range)?;
         let usage = load_usage(
             &connection,
-            crate::history::tests::selection(61200, 72000),
+            range,
             true,
             false,
             &TitleGroupingConfig::built_in(),
@@ -271,13 +276,13 @@ mod tests {
              INSERT INTO activity_interval VALUES (1, 'active', 'Example', 0, 20, 'first');
              INSERT INTO window_metadata_change VALUES (1, 1, 10, 'second', 'Example');",
         )?;
-        crate::history::prepare_reader(&connection)?;
         let range = TimeRange {
             start: 5,
             end: 15,
             since: NaiveDate::from_ymd_opt(1970, 1, 1).unwrap(),
             until: NaiveDate::from_ymd_opt(1970, 1, 1).unwrap(),
         };
+        crate::history::prepare_reader(&connection, range)?;
 
         let config = TitleGroupingConfig::built_in();
         let usage = load_usage(&connection, range, true, false, &config)?;
@@ -293,6 +298,55 @@ mod tests {
                 TitleUsage {
                     title: Some("second".into()),
                     seconds: 5
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn report_attributes_title_changes_to_the_segment_app() -> Result<()> {
+        let connection = crate::storage::open_database(Path::new(":memory:"))?;
+        connection.execute_batch(
+            "INSERT INTO activity_interval
+             (id, tracker_interval_id, state, started_at, ended_at, start_reason, end_reason, app_id, initial_title)
+             VALUES (1, 1, 'active', 0, 20, '', '', 'First', 'original'),
+                    (2, 2, 'active', 5, 8, '', '', 'Second', NULL);
+             INSERT INTO window_metadata_change (interval_id, observed_at, window_id, title, app_id)
+             VALUES (1, 4, 1, 'before range', 'Second'),
+                    (1, 10, 1, 'unlisted app', 'Third'),
+                    (1, 16, 1, 'after range', 'First');",
+        )?;
+        let range = crate::history::tests::selection(5, 15);
+        crate::history::prepare_reader(&connection, range)?;
+        let usage = load_usage(
+            &connection,
+            range,
+            true,
+            false,
+            &TitleGroupingConfig::built_in(),
+        )?;
+        assert_eq!(
+            usage,
+            [
+                AppUsage {
+                    app_id: "First".into(),
+                    seconds: 10,
+                    titles: vec![],
+                },
+                AppUsage {
+                    app_id: "Second".into(),
+                    seconds: 3,
+                    titles: vec![
+                        TitleUsage {
+                            title: Some("before range".into()),
+                            seconds: 5,
+                        },
+                        TitleUsage {
+                            title: None,
+                            seconds: 3,
+                        },
+                    ],
                 },
             ]
         );

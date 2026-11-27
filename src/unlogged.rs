@@ -111,7 +111,6 @@ mod tests {
                      app_id TEXT, title TEXT);",
             )
             .unwrap();
-        crate::history::prepare_reader(&connection).unwrap();
         connection
     }
 
@@ -124,6 +123,7 @@ mod tests {
             ('idle', 36, 38), ('active', 60, 70), ('active', 75, 75),
             ('idle', 90, 80);",
         )?;
+        crate::history::prepare_reader(&connection, range())?;
         let gaps = load_unlogged(&connection, range(), 95)?;
         assert_eq!(
             gaps,
@@ -152,6 +152,7 @@ mod tests {
         connection.execute_batch(
             "INSERT INTO activity_interval (state, started_at, ended_at) VALUES ('active', 0, 20), ('idle', 80, 200);",
         )?;
+        crate::history::prepare_reader(&connection, range())?;
         assert_eq!(
             load_unlogged(&connection, range(), 90)?,
             vec![Gap {
@@ -173,6 +174,7 @@ mod tests {
     #[test]
     fn empty_database_covers_only_elapsed_time() -> Result<()> {
         let connection = database();
+        crate::history::prepare_reader(&connection, range())?;
         for (now, end) in [(50, 50), (200, 100)] {
             assert_eq!(
                 load_unlogged(&connection, range(), now)?,

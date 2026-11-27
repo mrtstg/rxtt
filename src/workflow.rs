@@ -39,9 +39,10 @@ pub fn print_workflow(path: &Path, range: TimeRange, options: WorkflowOptions) -
     let now = Local::now().timestamp();
     let mut connection = open_database_read_only(path)?;
     let transaction = connection.transaction()?;
+    crate::history::prepare_reader(&transaction, range)?;
     let entries = load_workflow(&transaction, range)?;
     let gaps = load_unlogged(&transaction, range, now)?;
-    let excluded = crate::history::excluded_count(&transaction, range)?;
+    let excluded = crate::history::excluded_count(&transaction)?;
     transaction.commit()?;
     crate::history::warn_excluded(excluded);
     if json {
@@ -239,7 +240,9 @@ mod tests {
     #[test]
     fn clock_corruption_is_excluded_before_building_workflow_segments() -> Result<()> {
         let connection = crate::history::tests::corrupted_history();
-        let entries = load_workflow(&connection, crate::history::tests::selection(61200, 72000))?;
+        let range = crate::history::tests::selection(61200, 72000);
+        crate::history::prepare_reader(&connection, range)?;
+        let entries = load_workflow(&connection, range)?;
         assert_eq!(entries.len(), 2);
         assert_eq!(
             entries

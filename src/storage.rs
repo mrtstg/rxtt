@@ -223,7 +223,6 @@ pub fn open_database_read_only(path: &Path) -> Result<Connection> {
     if version != 1 {
         return Err(format!("unsupported or uninitialized database schema version {version}; reporting requires version 1").into());
     }
-    crate::history::prepare_reader(&connection)?;
     Ok(connection)
 }
 
@@ -528,26 +527,43 @@ mod tests {
         assert!(open_database_read_only(&path).is_err());
         assert!(!root.exists());
         let writer = open_database(&path)?;
-        writer.execute_batch(
-            "CREATE TABLE snapshot_test (value INTEGER); INSERT INTO snapshot_test VALUES (1);",
-        )?;
-        let mut reader = open_database_read_only(&path)?;
-        assert!(
-            reader
-                .execute("INSERT INTO snapshot_test VALUES (2)", [])
-                .is_err()
-        );
-        let transaction = reader.transaction()?;
-        let count = |connection: &Connection| {
-            connection.query_row("SELECT COUNT(*) FROM snapshot_test", [], |row| {
-                row.get::<_, i64>(0)
-            })
+        let insert_interval = |connection: &Connection| {
+            connection.execute(
+                "INSERT INTO activity_interval
+                 (tracker_interval_id, state, started_at, ended_at, start_reason, end_reason, app_id)
+                 VALUES (1, 'active', 5, 8, '', '', 'app')",
+                [],
+            )
         };
-        assert_eq!(count(&transaction)?, 1);
-        writer.execute("INSERT INTO snapshot_test VALUES (2)", [])?;
-        assert_eq!(count(&transaction)?, 1);
+        insert_interval(&writer)?;
+        let mut reader = open_database_read_only(&path)?;
+        assert!(insert_interval(&reader).is_err());
+        let transaction = reader.transaction()?;
+        crate::history::prepare_reader(&transaction, crate::history::tests::selection(0, 10))?;
+        let count = |connection: &Connection, sql: &str| {
+            connection.query_row(sql, [], |row| row.get::<_, i64>(0))
+        };
+        writer.execute(
+            "INSERT INTO window_metadata_change (interval_id, observed_at, window_id, app_id)
+             VALUES (1, 6, 1, 'app')",
+            [],
+        )?;
+        assert_eq!(
+            count(
+                &transaction,
+                "SELECT COUNT(*) FROM valid_activity_title_segment"
+            )?,
+            1
+        );
+        assert_eq!(
+            count(&transaction, "SELECT COUNT(*) FROM window_metadata_change")?,
+            0
+        );
         transaction.commit()?;
-        assert_eq!(count(&reader)?, 2);
+        assert_eq!(
+            count(&reader, "SELECT COUNT(*) FROM window_metadata_change")?,
+            1
+        );
         drop(reader);
         for version in [0, 2] {
             writer.pragma_update(None, "user_version", version)?;
