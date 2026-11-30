@@ -33,6 +33,12 @@ pub enum Command {
     TitleTest(TitleTestArgs),
     /// Check X11/EWMH/XScreenSaver support and print the active window.
     Probe,
+    /// Serve read-only activity tools to a local MCP client over stdio.
+    Mcp {
+        /// SQLite database path (defaults to the XDG state directory).
+        #[arg(long)]
+        database: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -175,7 +181,7 @@ fn parse_sample_duration(value: &str) -> Result<Duration, String> {
     Ok(duration)
 }
 
-fn database_path(database: &Option<PathBuf>) -> crate::Result<PathBuf> {
+pub(crate) fn database_path(database: &Option<PathBuf>) -> crate::Result<PathBuf> {
     database
         .clone()
         .map(Ok)

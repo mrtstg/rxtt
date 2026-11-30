@@ -12,9 +12,9 @@ use crate::storage::open_database_read_only;
 use crate::unlogged::{load_unlogged, render_summary};
 
 #[derive(Debug, PartialEq, Eq)]
-struct AppUsage {
-    app_id: String,
-    seconds: i64,
+pub(crate) struct AppUsage {
+    pub app_id: String,
+    pub seconds: i64,
     titles: Vec<TitleUsage>,
 }
 
@@ -120,24 +120,7 @@ fn load_usage(
     group_titles: bool,
     title_grouping_config: &TitleGroupingConfig,
 ) -> Result<Vec<AppUsage>> {
-    let mut statement = connection.prepare(
-        "SELECT app_id,
-                SUM(MIN(ended_at, ?2) - MAX(started_at, ?1)) AS seconds
-         FROM valid_activity_interval
-         WHERE state = 'active' AND ended_at > ?1 AND started_at < ?2
-         GROUP BY app_id
-         ORDER BY seconds DESC, app_id",
-    )?;
-    let mut apps = statement
-        .query_map(params![range.start, range.end], |row| {
-            Ok(AppUsage {
-                app_id: row.get(0)?,
-                seconds: row.get(1)?,
-                titles: Vec::new(),
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(statement);
+    let mut apps = load_app_usage(connection, range)?;
 
     if !tree || apps.is_empty() {
         return Ok(apps);
@@ -154,6 +137,26 @@ fn load_usage(
         }
     }
     Ok(apps)
+}
+
+pub(crate) fn load_app_usage(connection: &Connection, range: TimeRange) -> Result<Vec<AppUsage>> {
+    let mut statement = connection.prepare(
+        "SELECT app_id,
+                SUM(MIN(ended_at, ?2) - MAX(started_at, ?1)) AS seconds
+         FROM valid_activity_interval
+         WHERE state = 'active' AND ended_at > ?1 AND started_at < ?2
+         GROUP BY app_id
+         ORDER BY seconds DESC, app_id",
+    )?;
+    Ok(statement
+        .query_map(params![range.start, range.end], |row| {
+            Ok(AppUsage {
+                app_id: row.get(0)?,
+                seconds: row.get(1)?,
+                titles: Vec::new(),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 fn group_title_usage(

@@ -75,6 +75,7 @@ cargo install --path .
 | `signal-hook` | SIGINT/SIGTERM handling |
 | `anstyle` | ANSI terminal styling |
 | `nix` (poll) | `poll()` for X11 event loop |
+| `rmcp` + `tokio` | Local MCP server and stdio transport |
 
 ## Autostart
 
@@ -100,6 +101,7 @@ You can change path depending from where `rxtt` is installed.
 | `rxtt workflow` | Chronological active window spans and unlogged periods |
 | `rxtt title-test` | Trace how a raw title normalizes through grouping rules |
 | `rxtt probe` | Diagnostic: print X11/EWMH/XScreenSaver support and current active window |
+| `rxtt mcp` | Serve read-only activity queries to a local MCP client over stdio |
 
 ### Global flags
 
@@ -309,9 +311,62 @@ rxtt probe
 
 
 
+## `rxtt mcp`
+
+Give an MCP-capable agent access to completed activity through read-only tools. Configure your local MCP client to launch the binary over stdio. For example, a client that uses an `mcpServers` JSON object accepts:
+
+```json
+{
+  "mcpServers": {
+    "rxtt": {
+      "command": "/absolute/path/to/rxtt",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+To select an existing database, use `"args": ["mcp", "--database", "/absolute/path/to/activity.sqlite3"]`. The default is the daemon's XDG state database. The MCP server can run alongside the tracker or read existing history with the tracker stopped. It runs without an X11 connection and does not load or initialize title-grouping config.
+
+| Tool | Returns |
+| --- | --- |
+| `rxtt_summary` | App totals ordered by duration descending then app ID, plus total active, elapsed, and unlogged seconds |
+| `rxtt_timeline` | Chronological active spans with app ID, start, end, and duration. Optional exact titles and window metadata |
+| `rxtt_gaps` | Chronological periods without completed active or idle records, plus total unlogged seconds for the entire range |
+| `rxtt_intervals` | All stored columns for completed active and idle intervals, including initial window metadata |
+| `rxtt_window_metadata_changes` | All stored columns for title and window metadata updates, including updates recorded during idle intervals |
+
+`rxtt_summary`, `rxtt_timeline`, and `rxtt_gaps` accept inclusive local calendar dates `since` and `until` in `YYYY-MM-DD` format. Each date defaults to today. Results include the selected dates, effective time bounds up to now, and the count of excluded intervals with inconsistent timestamps. Timestamps are Unix seconds. Active durations sum recorded activity, including overlaps after clock corrections. Unlogged gaps can include the daemon's current unfinished interval.
+
+Pass `"include_titles": true` to include the exact stored title. Pass `"include_window_metadata": true` to include the recorded `pid`, `wm_instance`, and `executable` path. The options work independently, and requested fields are `null` when unavailable. Titles and executable paths can contain private information.
+
+The timeline merges touching spans when their app ID and all requested fields match.
+
+Timeline and gap calls accept `limit` (1–500, default 100) and `offset` (default 0). When a result includes `next_offset`, pass it as `offset` with the same other arguments to fetch the next page. Each call reads a fresh snapshot, so rows may shift while the tracker records activity. For example, request the first 25 active spans for a day with:
+
+```json
+{"since": "2026-07-17", "until": "2026-07-17", "limit": 25}
+```
+
+### Raw interval and metadata queries
+
+The raw tools return rows from `activity_interval` and `window_metadata_change` using the stored column names and values, including exact titles, timestamps, and `null` values. Rows with inconsistent timestamps are included. Metadata updates reflect what the tracker persisted at its configured title-update frequency, including changes to other window fields while the title stayed the same.
+
+Both tools default to all history. Set `since` and `until` independently to filter by inclusive local dates in `YYYY-MM-DD` format. Intervals match when they overlap the selected dates, and a zero-length interval matches if its timestamp falls on a selected date. Returned endpoints retain their stored values. Metadata updates match by `observed_at`.
+
+Results are ordered by database `id`. Set `limit` from 1 to 500 (default 100). If the result includes `next_after_id`, pass it as `after_id` with the same filters to fetch the next page. Each page reads a fresh snapshot.
+
+Call `rxtt_intervals` with these arguments to get idle intervals for one day:
+
+```json
+{"state": "idle", "since": "2026-07-17", "until": "2026-07-17"}
+```
+
+Use `"state": "active"` for active intervals or omit `state` for both. To look up the parent of a metadata update with `interval_id` 42, call `rxtt_intervals` with `{"id": 42}`. To fetch all recorded updates for that interval, call `rxtt_window_metadata_changes` with `{"interval_id": 42}`.
+
 ## Config
 
-First `rxtt` run creates `$XDG_CONFIG_HOME/rxtt/config.toml` (or `~/.config/rxtt/config.toml`). Use `--config PATH` with any command to select alternate file.
+On first use, rxtt creates `$XDG_CONFIG_HOME/rxtt/config.toml` (or `~/.config/rxtt/config.toml`). Use `--config PATH` to select an alternate file. MCP works independently of this configuration.
 
 **Format:** TOML. Invalid TOML, wrong version, or bad regex → warning + built-in defaults for that run.
 
@@ -354,7 +409,7 @@ SQLite file at `~/.local/state/rxtt/activity.sqlite3` (or `--database` path).
 
 **Settings:** The daemon initializes SQLite with WAL mode, foreign keys ON, a 5s busy timeout, and versioned migrations (`PRAGMA user_version = 1`).
 
-`report` and `workflow` open existing databases read-only, validate schema version 1, and read each result within one snapshot transaction. They do not initialize or migrate databases or change journal mode. SQLite may still use WAL coordination files when reading a running daemon’s database. Configuration-file initialization remains independent of database access.
+`report`, `workflow`, and MCP tools open existing databases read-only, validate schema version 1, and read activity within one snapshot transaction per result. They do not initialize or migrate databases or change journal mode. SQLite may still use WAL coordination files when reading a running daemon’s database. Configuration-file initialization remains independent of database access.
 
 ### Schema (v1)
 

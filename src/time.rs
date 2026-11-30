@@ -37,7 +37,14 @@ pub(crate) fn time_range(
     since: Option<NaiveDate>,
     until: Option<NaiveDate>,
 ) -> crate::Result<TimeRange> {
-    let today = Local::now().date_naive();
+    time_range_for_date(since, until, Local::now().date_naive())
+}
+
+pub(crate) fn time_range_for_date(
+    since: Option<NaiveDate>,
+    until: Option<NaiveDate>,
+    today: NaiveDate,
+) -> crate::Result<TimeRange> {
     let since = since.unwrap_or(today);
     let until = until.unwrap_or(today);
     if until < since {
@@ -52,7 +59,7 @@ pub(crate) fn time_range(
     })
 }
 
-fn local_midnight(date: NaiveDate) -> crate::Result<chrono::DateTime<Local>> {
+pub(crate) fn local_midnight(date: NaiveDate) -> crate::Result<chrono::DateTime<Local>> {
     Local
         .from_local_datetime(&date.and_hms_opt(0, 0, 0).ok_or("invalid report date")?)
         .earliest()

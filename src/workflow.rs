@@ -11,15 +11,23 @@ use crate::time::TimeRange;
 use crate::unlogged::{Gap, load_unlogged};
 
 #[derive(Debug, PartialEq, Eq)]
-struct WorkflowEntry {
-    app_id: String,
-    title: Option<String>,
-    started_at: i64,
-    ended_at: i64,
+pub(crate) struct WorkflowEntry {
+    pub app_id: String,
+    pub title: Option<String>,
+    pub metadata: Option<WindowMetadata>,
+    pub started_at: i64,
+    pub ended_at: i64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WindowMetadata {
+    pub pid: Option<i64>,
+    pub wm_instance: Option<String>,
+    pub executable: Option<String>,
 }
 
 impl WorkflowEntry {
-    fn duration_seconds(&self) -> i64 {
+    pub(crate) fn duration_seconds(&self) -> i64 {
         self.ended_at - self.started_at
     }
 }
@@ -40,7 +48,7 @@ pub fn print_workflow(path: &Path, range: TimeRange, options: WorkflowOptions) -
     let mut connection = open_database_read_only(path)?;
     let transaction = connection.transaction()?;
     crate::history::prepare_reader(&transaction, range)?;
-    let entries = load_workflow(&transaction, range)?;
+    let entries = load_workflow(&transaction, range, true, false)?;
     let gaps = load_unlogged(&transaction, range, now)?;
     let excluded = crate::history::excluded_count(&transaction)?;
     transaction.commit()?;
@@ -132,23 +140,49 @@ fn render_workflow_json(entries: &[WorkflowEntry]) -> serde_json::Result<String>
     )
 }
 
-fn load_workflow(connection: &Connection, range: TimeRange) -> Result<Vec<WorkflowEntry>> {
-    let mut statement = connection.prepare(
-        "SELECT app_id,
-                title,
+pub(crate) fn load_workflow(
+    connection: &Connection,
+    range: TimeRange,
+    include_titles: bool,
+    include_window_metadata: bool,
+) -> Result<Vec<WorkflowEntry>> {
+    let (metadata_columns, metadata_joins) = if include_window_metadata {
+        (
+            ", COALESCE(i.initial_pid, m.pid),
+               COALESCE(i.initial_wm_instance, m.wm_instance),
+               COALESCE(i.initial_executable, m.executable)",
+            "LEFT JOIN main.activity_interval AS i ON s.metadata_id IS NULL AND i.id = s.interval_id
+             LEFT JOIN main.window_metadata_change AS m ON m.id = s.metadata_id",
+        )
+    } else {
+        ("", "")
+    };
+    let mut statement = connection.prepare(&format!(
+        "SELECT s.app_id,
+                CASE WHEN ?3 THEN s.title END,
                 MAX(segment_start, ?1) AS started_at,
-                MIN(segment_end, ?2) AS ended_at
-         FROM valid_activity_title_segment
+                MIN(segment_end, ?2) AS ended_at {metadata_columns}
+         FROM valid_activity_title_segment AS s
+         {metadata_joins}
          WHERE segment_end > ?1
            AND segment_start < ?2
            AND segment_end > segment_start
-         ORDER BY started_at, ended_at, interval_id",
-    )?;
+         ORDER BY started_at, ended_at, s.interval_id"
+    ))?;
     let entries = statement
-        .query_map(params![range.start, range.end], |row| {
+        .query_map(params![range.start, range.end, include_titles], |row| {
             Ok(WorkflowEntry {
                 app_id: row.get(0)?,
                 title: row.get(1)?,
+                metadata: if include_window_metadata {
+                    Some(WindowMetadata {
+                        pid: row.get(4)?,
+                        wm_instance: row.get(5)?,
+                        executable: row.get(6)?,
+                    })
+                } else {
+                    None
+                },
                 started_at: row.get(2)?,
                 ended_at: row.get(3)?,
             })
@@ -164,6 +198,7 @@ fn merge_adjacent(entries: Vec<WorkflowEntry>) -> Vec<WorkflowEntry> {
             && previous.ended_at == entry.started_at
             && previous.app_id == entry.app_id
             && previous.title == entry.title
+            && previous.metadata == entry.metadata
         {
             previous.ended_at = entry.ended_at;
         } else {
@@ -242,7 +277,7 @@ mod tests {
         let connection = crate::history::tests::corrupted_history();
         let range = crate::history::tests::selection(61200, 72000);
         crate::history::prepare_reader(&connection, range)?;
-        let entries = load_workflow(&connection, range)?;
+        let entries = load_workflow(&connection, range, true, false)?;
         assert_eq!(entries.len(), 2);
         assert_eq!(
             entries
@@ -277,25 +312,33 @@ mod tests {
                  (5, 'Ignored', 'zero', 18, 18);",
         )?;
 
-        let entries = load_workflow(&connection, range(5, 25, "1970-01-01", "1970-01-01"))?;
+        let entries = load_workflow(
+            &connection,
+            range(5, 25, "1970-01-01", "1970-01-01"),
+            true,
+            false,
+        )?;
         assert_eq!(
             entries,
             vec![
                 WorkflowEntry {
                     app_id: "Alpha".into(),
                     title: Some("same".into()),
+                    metadata: None,
                     started_at: 5,
                     ended_at: 15,
                 },
                 WorkflowEntry {
                     app_id: "Alpha".into(),
                     title: Some("other".into()),
+                    metadata: None,
                     started_at: 15,
                     ended_at: 20,
                 },
                 WorkflowEntry {
                     app_id: "Beta".into(),
                     title: None,
+                    metadata: None,
                     started_at: 22,
                     ended_at: 25,
                 },
@@ -310,18 +353,21 @@ mod tests {
             WorkflowEntry {
                 app_id: "Example".into(),
                 title: Some("first".into()),
+                metadata: None,
                 started_at: 0,
                 ended_at: 5,
             },
             WorkflowEntry {
                 app_id: "Example".into(),
                 title: Some("second".into()),
+                metadata: None,
                 started_at: 5,
                 ended_at: 10,
             },
             WorkflowEntry {
                 app_id: "Example".into(),
                 title: Some("second".into()),
+                metadata: None,
                 started_at: 11,
                 ended_at: 15,
             },
@@ -334,6 +380,7 @@ mod tests {
         let entries = vec![WorkflowEntry {
             app_id: "Example".into(),
             title: None,
+            metadata: None,
             started_at: 0,
             ended_at: 65,
         }];
@@ -364,6 +411,7 @@ mod tests {
         let json = render_workflow_json(&[WorkflowEntry {
             app_id: "Example".into(),
             title: None,
+            metadata: None,
             started_at: 10,
             ended_at: 75,
         }])
@@ -385,6 +433,7 @@ mod tests {
         let entries = [WorkflowEntry {
             app_id: "Example".into(),
             title: None,
+            metadata: None,
             started_at: 10,
             ended_at: 20,
         }];
@@ -424,6 +473,7 @@ mod tests {
         let entries = [WorkflowEntry {
             app_id: raw.into(),
             title: Some(raw.into()),
+            metadata: None,
             started_at: 0,
             ended_at: 1,
         }];

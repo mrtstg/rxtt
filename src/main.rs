@@ -2,6 +2,7 @@ mod cli;
 mod config;
 mod dispatcher;
 mod history;
+mod mcp;
 mod model;
 mod output;
 mod presentation;
@@ -30,15 +31,23 @@ pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn main() {
     let (command, config_path) = Cli::parse().into_parts();
-    let title_grouping_config = config::load(config_path.as_deref());
-    let exit_code = match command {
+    let exit_code = run_command(command, config_path.as_deref());
+    std::process::exit(exit_code);
+}
+
+fn run_command(command: Command, config_path: Option<&std::path::Path>) -> i32 {
+    if let Command::Mcp { database } = command {
+        return mcp::run(database);
+    }
+    let title_grouping_config = config::load(config_path);
+    match command {
         Command::Daemon(args) => run_daemon(args),
         Command::Report(args) => run_report(args, &title_grouping_config),
         Command::Workflow(args) => run_workflow(args),
         Command::TitleTest(args) => run_title_test(args, &title_grouping_config),
         Command::Probe => run_probe(),
-    };
-    std::process::exit(exit_code);
+        Command::Mcp { .. } => unreachable!(),
+    }
 }
 
 fn run_probe() -> i32 {

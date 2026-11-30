@@ -45,7 +45,7 @@ pub(crate) fn prepare_reader(connection: &Connection, range: TimeRange) -> Resul
          CREATE TEMP VIEW valid_activity_title_segment AS
          WITH title_points AS (
              SELECT id AS interval_id, app_id, initial_title AS title,
-                    started_at AS segment_start, ended_at AS interval_end, 0 AS point_order
+                    started_at AS segment_start, ended_at AS interval_end, NULL AS metadata_id
              FROM valid_activity_interval WHERE state = 'active'
              UNION ALL
              SELECT m.interval_id, m.app_id, m.title, m.observed_at, i.ended_at, m.id
@@ -53,9 +53,9 @@ pub(crate) fn prepare_reader(connection: &Connection, range: TimeRange) -> Resul
              CROSS JOIN main.window_metadata_change AS m ON m.interval_id = i.id
              WHERE i.state = 'active'
          ), segments AS (
-             SELECT interval_id, app_id, title, segment_start,
+             SELECT interval_id, app_id, title, metadata_id, segment_start,
                     LEAD(segment_start, 1, interval_end) OVER (
-                        PARTITION BY interval_id ORDER BY segment_start, point_order
+                        PARTITION BY interval_id ORDER BY segment_start, COALESCE(metadata_id, 0)
                     ) AS segment_end
              FROM title_points
          )
